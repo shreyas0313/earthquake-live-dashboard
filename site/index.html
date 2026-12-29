@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global earthquakes, live</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f4f6f9; color: #1d2330; }
+  header { background: #1d2330; color: #fff; padding: 20px 32px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 6px 0 0; opacity: 0.85; font-size: 14px; }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 32px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; margin-bottom: 20px; }
+  .kpi { background: #fff; border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+  .kpi b { display: block; font-size: 26px; }
+  .kpi span { font-size: 13px; color: #5b6474; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+  .card { background: #fff; border-radius: 10px; padding: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); min-height: 320px; }
+  .wide { grid-column: 1 / -1; }
+  .error { color: #b42318; padding: 16px; }
+  footer { max-width: 1280px; margin: 0 auto; padding: 8px 32px 32px; font-size: 14px; color: #5b6474; }
+  footer a { color: #2b6cb0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Global earthquakes, magnitude 2.5+</h1>
+  <p id="status">Loading data…</p>
+</header>
+<main>
+  <section class="kpis" id="kpis"></section>
+  <section class="grid">
+    <div class="card wide" id="map"></div>
+    <div class="card wide" id="daily"></div>
+    <div class="card" id="mags"></div>
+    <div class="card" id="regions"></div>
+    <div class="card" id="depth"></div>
+  </section>
+</main>
+<footer>
+  Source: USGS Earthquake Hazards Program, processed on Databricks, published with GitHub Actions.
+  Downloads: <a href="data/gold_daily_summary.json">daily</a> ·
+  <a href="data/gold_region_summary.json">regions</a> ·
+  <a href="data/gold_events_last_30_days.json">last 30 days</a> ·
+  <a href="data/meta.json">export info</a>
+</footer>
+
+<script>
+const BAND_ORDER = ["under 4", "4 to 4.9", "5 to 5.9", "6 to 6.9", "7 and up"];
+const CHART_LAYOUT = { margin: { t: 40, l: 50, r: 20, b: 40 }, paper_bgcolor: "#fff", plot_bgcolor: "#fff" };
+const CHART_CONFIG = { displayModeBar: false, responsive: true };
+
+function load(name) {
+  return fetch(`data/${name}.json`, { cache: "no-store" }).then(r => {
+    if (!r.ok) throw new Error(`${name}.json returned ${r.status}`);
+    return r.json();
+  });
+}
+
+function formatTime(value) {
+  const d = new Date(value);
+  if (isNaN(d)) return value;
+  return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) + " IST";
+}
+
+function kpi(value, label) {
+  const div = document.createElement("div");
+  div.className = "kpi";
+  const b = document.createElement("b");
+  b.textContent = value;
+  const span = document.createElement("span");
+  span.textContent = label;
+  div.append(b, span);
+  return div;
+}
+
+function drawKpis(health, recent) {
+  const largest = recent.reduce((max, r) => (r.magnitude != null && r.magnitude > max ? r.magnitude : max), -Infinity);
+  const tiles = [
+    [Number(health.total_events || 0).toLocaleString("en-IN"), "events stored"],
+    [recent.length.toLocaleString("en-IN"), "events, last 30 days"],
+    [isFinite(largest) ? `M${largest.toFixed(1)}` : "–", "largest, last 30 days"],
+    [health.latest_event_date || "–", "latest event date"],
+  ];
+  const box = document.getElementById("kpis");
+  box.replaceChildren(...tiles.map(([v, l]) => kpi(v, l)));
+}
+
+function drawMap(recent) {
+  Plotly.newPlot("map", [{
+    type: "scattergeo",
+    mode: "markers",
+    lat: recent.map(r => r.latitude),
+    lon: recent.map(r => r.longitude),
+    text: recent.map(r => `${r.place} · M${r.magnitude ?? "?"}`),
+    hoverinfo: "text",
+    marker: {
+      color: recent.map(r => r.magnitude),
+      colorscale: "Turbo",
+      size: recent.map(r => Math.max(4, (r.magnitude ?? 1) * 3)),
+      colorbar: { title: "magnitude" },
+    },
+  }], {
+    ...CHART_LAYOUT,
+    title: "Events, last 30 days",
+    geo: { projection: { type: "natural earth" }, showland: true, landcolor: "#eef1f5" },
+    margin: { t: 40, l: 0, r: 0, b: 0 },
+  }, CHART_CONFIG);
+}
+
+function drawDaily(daily) {
+  Plotly.newPlot("daily", [
+    { type: "bar", name: "events", x: daily.map(r => r.event_date), y: daily.map(r => r.events) },
+    { type: "scatter", mode: "lines+markers", name: "M5+", x: daily.map(r => r.event_date), y: daily.map(r => r.m5_plus) },
+  ], { ...CHART_LAYOUT, title: "Earthquakes per day, all data" }, CHART_CONFIG);
+}
+
+function drawMagnitudes(bands) {
+  const byBand = Object.fromEntries(bands.map(r => [r.magnitude_band, r.events]));
+  Plotly.newPlot("mags", [{
+    type: "bar",
+    x: BAND_ORDER,
+    y: BAND_ORDER.map(b => byBand[b] ?? 0),
+  }], { ...CHART_LAYOUT, title: "Events by magnitude band" }, CHART_CONFIG);
+}
+
+function drawRegions(regions) {
+  const top = [...regions].sort((a, b) => b.events - a.events).slice(0, 10).reverse();
+  Plotly.newPlot("regions", [{
+    type: "bar", orientation: "h",
+    x: top.map(r => r.events), y: top.map(r => r.region),
+  }], { ...CHART_LAYOUT, title: "Top 10 regions", margin: { t: 40, l: 160, r: 20, b: 40 } }, CHART_CONFIG);
+}
+
+function drawDepth(recent) {
+  Plotly.newPlot("depth", [{
+    type: "scatter", mode: "markers",
+    x: recent.map(r => r.depth_km), y: recent.map(r => r.magnitude),
+    text: recent.map(r => r.place), hoverinfo: "text+x+y",
+    marker: { color: recent.map(r => r.depth_km), colorscale: "Viridis", size: 8 },
+  }], { ...CHART_LAYOUT, title: "Depth (km) against magnitude, last 30 days",
+        xaxis: { title: "depth (km)" }, yaxis: { title: "magnitude" } }, CHART_CONFIG);
+}
+
+Promise.all([
+  load("gold_pipeline_health"),
+  load("gold_events_last_30_days"),
+  load("gold_daily_summary"),
+  load("gold_magnitude_summary"),
+  load("gold_region_summary"),
+  load("meta"),
+]).then(([health, recent, daily, bands, regions, meta]) => {
+  const h = health[0] || {};
+  document.getElementById("status").textContent =
+    `Data refreshed ${formatTime(h.refreshed_at || meta.generated_at)} · last event ${h.latest_event_date || "n/a"}`;
+  drawKpis(h, recent);
+  drawMap(recent);
+  drawDaily(daily);
+  drawMagnitudes(bands);
+  drawRegions(regions);
+  drawDepth(recent);
+}).catch(err => {
+  document.getElementById("status").textContent = "The data could not be loaded.";
+  const p = document.createElement("p");
+  p.className = "error";
+  p.textContent = `${err.message}. The export may not have run yet.`;
+  document.querySelector("main").prepend(p);
+});
+</script>
+</body>
+</html>
